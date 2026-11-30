@@ -50,9 +50,15 @@ Recommended repository settings: Actions > General > "Require approval for all e
 
 Why an artifact repository and not a container registry: a package pushed from a public repository's workflow can end up linked to it and public, and a registry pull does not yield the `docker save` archive whose digest is signed. Release assets of a private repository are readable only with a token on that repository; `ART_TOKEN` can write there and nowhere else, and it is used only by `image`, whose host never runs source code (the test jobs of `quality` run source code on their host, so their tokens must be assumed readable by it).
 
+## Migration replay (`replay`)
+
+`replay` is opt-in and manual only: `workflow_dispatch` with `sha` (40 hex characters). It runs the source repository's job `replay` of its workflow `quality-full.yml` at that commit on the database lane (the same `bin/run-job.py` checks, toolchain and disposable PostgreSQL 17 service as the `db` jobs of `quality`) and reports the separate commit status `ci/replay`. Full output goes to the private log repository as `runs/<date>/<sha>/replay.log` and `replay.json`; the public log shows only the fixed lines of `quality`.
+
+It is kept apart from the quality gate: no schedule, the poller and `pulse` never dispatch it, it never posts or reads `ci/quality` or `ci/quality/<job>`, it never writes `summary.json`, and its concurrency group (`replay-<sha>`) is not the one of `quality` (`test-<sha>`), so it neither waits for nor cancels a quality run. `tests/test_replay.py` holds these properties. It does not replace the source repository's own full-tier workflow run: it is the replay job only.
+
 ## Self-test (`selftest`)
 
-On every push to this repository: shell and Python syntax, workflow YAML, `tests/test_image.py`, and `tests/image-e2e.sh`, which runs the whole image pipeline (prepare, build, checks, archive, signature) on a synthetic source with a throw-away key and checks that a forbidden name in the browser files fails the build. No secrets, no source repository.
+On every push to this repository: shell and Python syntax, workflow YAML, `tests/test_image.py`, `tests/test_pulse.py`, `tests/test_replay.py`, and `tests/image-e2e.sh`, which runs the whole image pipeline (prepare, build, checks, archive, signature) on a synthetic source with a throw-away key and checks that a forbidden name in the browser files fails the build. No secrets, no source repository.
 
 ## Adding a job
 
