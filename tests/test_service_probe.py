@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bin"))
 import service_probe  # noqa: E402
 
 
@@ -65,6 +66,18 @@ class ServiceProbeTests(unittest.TestCase):
         with mock.patch.object(service_probe, "api", return_value={"workflow_runs": []}) as api:
             self.assertFalse(service_probe.watchdog("owner/runner", "token", "main", NOW, dispatch=False))
         api.assert_called_once()
+
+    def test_watchdog_only_schedules_on_manual_dispatch_of_the_default_branch(self):
+        workflow = (ROOT / ".github/workflows/pulse-watchdog.yml").read_text()
+        self.assertIn("\n  workflow_dispatch:\n  workflow_run:\n", workflow)
+        self.assertIn("if: github.event_name == 'workflow_run' || "
+                      "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)", workflow)
+        self.assertIn("if: always() && (github.event_name == 'workflow_dispatch' || "
+                      "github.event.workflow_run.head_branch == github.event.repository.default_branch)", workflow)
+        self.assertIn("SERVICE_PROBE_MODE: ${{ github.event_name == 'workflow_dispatch' && 'schedule' || 'heartbeat' }}", workflow)
+        self.assertIn('service_probe.py" "$SERVICE_PROBE_MODE"', workflow)
+        self.assertIn("actions: write", workflow)
+        self.assertNotIn("secrets.", workflow)
 
 
 if __name__ == "__main__":
