@@ -14,6 +14,12 @@ This repository runs the checks of one private repository, and builds its contai
 
 Logs of a public repository are public. Every step that touches source output redirects it to a file. The job log shows only fixed lines: per job `<job>: pass|fail|error, steps N/M, Ns`, and whether the log was stored and the status posted. No file paths, test names or code. There are no `pull_request` or `pull_request_target` triggers, so fork pull requests never receive secrets. The workflow has `permissions: {}`; only the poller (`poll`, `pulse`), `keepalive` and `pulse-watchdog` get `actions: write`, to dispatch runs. Third-party actions are pinned to full commit SHAs, and inputs reach scripts through environment variables only.
 
+## Service availability
+
+`service-probe` fetches the source repository's existing public smoke probe at its exact default-branch commit. It executes on a GitHub-hosted runner in a pinned, non-root container with read-only code, a bounded receipt file, and no GitHub credentials. Its green result requires both successful journeys and independently verified placement. The public job prints fixed status lines. Detailed logs and receipts go to the private log repository as `runs/<date>/<sha>/availability-<run>-<attempt>.{log,json}`. The private source receives a separate `ops/availability` status. This job uses the separate `LOG_TOKEN` to store private evidence.
+
+Each default-branch pulse checks the heartbeat after dispatching its successor. It queues a probe if no active run exists and the newest attempt is at least three hours old. It also fails its heartbeat check when the previous seven hours contain no verified success. A pending probe cannot satisfy this check. The pulse watchdog repeats the check when GitHub wakes it. Manual dispatch is available in this repository. The probe and the pulse share GitHub's infrastructure, so a GitHub Actions outage can delay both checks.
+
 ## Configuration
 
 Repository secrets:

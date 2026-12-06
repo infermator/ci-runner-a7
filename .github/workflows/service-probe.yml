@@ -1,0 +1,70 @@
+name: service probe
+run-name: service probe
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: service-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the probe
+        env:
+          SRC_REPO: ${{ secrets.SRC_REPO }}
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
+        run: |
+          git clone -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/runner" >/dev/null 2>&1
+          git -C "$RUNNER_TEMP/runner" checkout -q "$GITHUB_SHA" >/dev/null 2>&1
+          python3 "$RUNNER_TEMP/runner/bin/service_probe.py" fetch
+      - name: Probe from this runner
+        run: |
+          image='node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530'
+          name="service-probe-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          install -m 0600 /dev/null "$RUNNER_TEMP/probe.json"
+          code=0
+          timeout --kill-after=10s 120s docker pull "$image" >"$RUNNER_TEMP/probe.log" 2>&1 || code=$?
+          if [ "$code" -eq 0 ]; then
+            (
+              ulimit -f 128
+              timeout --kill-after=10s 75s docker run --pull=never --rm --name "$name" \
+                --user "$(id -u):$(id -g)" --read-only --workdir /tmp --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+                --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 --memory=192m --memory-swap=192m --cpus=1 \
+                --ulimit fsize=65536:65536 --log-driver=none \
+                --env HOME=/tmp --env AVAILABILITY_RESULT_PATH=/receipt.json \
+                --mount "type=bind,source=$RUNNER_TEMP/probe-source.mjs,target=/probe.mjs,readonly" \
+                --mount "type=bind,source=$RUNNER_TEMP/probe.json,target=/receipt.json" \
+                --entrypoint node "$image" /probe.mjs '' 1
+            ) >>"$RUNNER_TEMP/probe.log" 2>&1 || code=$?
+          fi
+          python3 "$RUNNER_TEMP/runner/bin/service_probe.py" result "$code"
+      - name: Store private evidence and post status
+        if: always()
+        env:
+          SRC_REPO: ${{ secrets.SRC_REPO }}
+          SRC_TOKEN: ${{ secrets.SRC_TOKEN }}
+          LOG_REPO: ${{ secrets.LOG_REPO }}
+          LOG_TOKEN: ${{ secrets.LOG_TOKEN }}
+          TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ ! -s "$RUNNER_TEMP/probe-sha" ]; then
+            echo "probe: source revision unavailable"
+            exit 1
+          fi
+          export SHA="$(cat "$RUNNER_TEMP/probe-sha")"
+          state=error
+          if [ -f "$RUNNER_TEMP/probe-state" ]; then
+            state="$(cat "$RUNNER_TEMP/probe-state")"
+          fi
+          suffix="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bash "$RUNNER_TEMP/runner/bin/push-log.sh" "$(date -u +%F)" \
+            "$RUNNER_TEMP/probe.json" "availability-$suffix.json" "$RUNNER_TEMP/probe.log" "availability-$suffix.log" || state=error
+          python3 "$RUNNER_TEMP/runner/bin/status.py" "$state" ops/availability "Off-host availability: $state"
+          [ "$state" = success ]
